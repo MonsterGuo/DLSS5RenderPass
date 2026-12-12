@@ -1,0 +1,41 @@
+#include "/Engine/Private/Common.ush"
+
+Texture2D<float> DepthTexture;
+Texture2D VelocityTexture;
+RWTexture2D<float4> Output;
+int2 OutputSize;
+int2 ViewMin;
+int2 ViewSize;
+int HasVelocity;
+int ResetHistory;
+
+[numthreads(8, 8, 1)]
+void MainCS(uint3 Thread : SV_DispatchThreadID)
+{
+    const int2 Pixel = Thread.xy;
+    if (any(Pixel >= OutputSize))
+        return;
+
+    if (any(Pixel < ViewMin) || any(Pixel >= ViewMin + ViewSize))
+    {
+        Output[Pixel] = 0;
+        return;
+    }
+    const float2 UV = (float2(Pixel - ViewMin) + 0.5) / ViewSize;
+    const int2 SceneSize = int2(View.ViewSizeAndInvSize.xy);
+    const int2 ScenePixel = int2(View.ViewRectMin.xy) + min(int2(UV * SceneSize), SceneSize - 1);
+    const float Depth = DepthTexture.Load(int3(ScenePixel, 0));
+    const float2 Clip = UV * float2(2, -2) + float2(-1, 1);
+    const float4 Previous = mul(float4(Clip, Depth, 1), View.ClipToPrevClip);
+    float2 Motion = abs(Previous.w) > 1e-6 ? Clip - Previous.xy / Previous.w : 0;
+    if (HasVelocity)
+    {
+        const ENCODED_VELOCITY_TYPE Encoded = VelocityTexture.Load(int3(ScenePixel, 0));
+        if (Encoded.x > 0)
+            Motion = DecodeVelocityFromTexture(Encoded).xy;
+    }
+    Motion *= float2(0.5, -0.5) * ViewSize;
+    if (ResetHistory || !all(isfinite(Motion)))
+        Motion = 0;
+    Output[Pixel] = float4(Motion, Depth, 0);
+}

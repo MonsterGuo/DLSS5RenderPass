@@ -5,20 +5,34 @@
 #include "DLSS5NeuralRender.h"
 #include "DLSS5RenderPass.generated.h"
 
-class FDLSS5OutputMerger;
+class FDLSS5SceneGuides;
+class FDLSS5FrameMerger;
 
-/**
- * 基于 Deferred Rendering（UMoviePipelineDeferredPassBase）的电影渲染通道，
- * 在最终输出帧上应用 NVIDIA DLSS 5 神经渲染（3D-Guided Neural Rendering）细节增强。
- *
- * 工作方式与 HighResolutionRenderPass 中的 DLSS 集成一致：
- * Setup 时把 Movie Pipeline 的 OutputBuilder 替换为带 DLSS 5 处理的 FDLSS5OutputMerger，
- * 仅对本通道输出的最终混合画面做神经网络重绘，蒙版 / ID / 后期材质等数据通道原样透传。
- *
- * 注意：OutputBuilder 在整个 pipeline 生命周期内保持替换状态（每个 Shot 的 Setup 只会
- * 幂等地安装一次），因为 pipeline 在所有通道 Teardown 之后才最终排空 OutputBuilder 的
- * FinishedFrames 队列，提前恢复会丢失尚在队列中的输出帧。
- */
+USTRUCT(BlueprintType)
+struct FDLSS5EffectLayer
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DLSS 5 Neural Render")
+	bool bEnabled = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DLSS 5 Neural Render", meta = (EditCondition = "bEnabled", ValidEnumValues = "Natural,Cinematic"))
+	EDLSS5Style Style = EDLSS5Style::Natural;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DLSS 5 Neural Render", meta = (EditCondition = "bEnabled", ClampMin = "0.0", ClampMax = "1.0"))
+	float Intensity = 0.25f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DLSS 5 Neural Render", meta = (EditCondition = "bEnabled", ClampMin = "0.0", ClampMax = "1.0"))
+	float LocalToneStrength = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DLSS 5 Neural Render", meta = (EditCondition = "bEnabled", ClampMin = "0.0", ClampMax = "1.0"))
+	float LocalStructureStrength = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DLSS 5 Neural Render", meta = (EditCondition = "bEnabled", ClampMin = "0.0", ClampMax = "1.0"))
+	float SkinStructureStrength = 0.1f;
+};
+
+/** Applies neural rendering to the completed MRQ beauty frame. */
 UCLASS(BlueprintType)
 class UDLSS5RenderPass : public UMoviePipelineDeferredPassBase
 {
@@ -36,19 +50,30 @@ public:
 
 protected:
 	virtual void SetupImpl(const MoviePipeline::FMoviePipelineRenderPassInitSettings& InPassInitSettings) override;
+	virtual void TeardownImpl() override;
+	virtual TSharedPtr<FSceneViewFamilyContext> CalculateViewFamily(FMoviePipelineRenderPassMetrics& InOutSampleState, IViewCalcPayload* OptPayload) override;
+	virtual void RenderSample_GameThreadImpl(const FMoviePipelineRenderPassMetrics& InSampleState) override;
+	virtual void PostRendererSubmission(const FMoviePipelineRenderPassMetrics& InSampleState, const FMoviePipelinePassIdentifier InPassIdentifier, const int32 InSortingOrder, FCanvas& InCanvas) override;
 
 public:
 	/** 获取 DLSS 5 神经渲染配置（从 UPROPERTY 转换为运行时结构体） */
 	FDLSS5Settings GetDLSS5Settings() const;
 
 private:
-	/** 将 pipeline 的 OutputBuilder 替换为带 DLSS 5 处理的包装器（幂等，可多 Shot 重复调用） */
-	void InstallDLSS5OutputMerger();
+	friend class FDLSS5FrameMerger;
+	bool ApplyDLSSToPixelData(TUniquePtr<FImagePixelData>& InOutPixelData,
+		TArrayView<float> Motion, TArrayView<float> Depth, bool bCameraCut);
+	bool ProcessPixels(TArray64<FLinearColor>& InOutPixels, const FIntPoint& InSize,
+		TArrayView<float> Motion, TArrayView<float> Depth, bool bResetHistory, bool bMultipleTemporalSamples);
 
 public:
-	/** 是否启用 DLSS 5 神经渲染细节增强（同分辨率，作用于最终输出画面） */
+	/** 是否启用 DLSS 5 神经渲染细节增强（同分辨率，在 MRQ 累积完成后处理） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DLSS 5 Neural Render")
 	bool bEnableDLSS5 = false;
+
+	/** Preserve the original linear Beauty and stabilize the neural enhancement across frames. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DLSS 5 Neural Render", meta = (EditCondition = "bEnableDLSS5"))
+	bool bStabilizeEnhancement = true;
 
 	/** DLSS 5 渲染风格 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DLSS 5 Neural Render", meta = (EditCondition = "bEnableDLSS5"))
@@ -70,17 +95,48 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DLSS 5 Neural Render", meta = (EditCondition = "bEnableDLSS5", ClampMin = "0.0", ClampMax = "1.0"))
 	float DLSS5SkinStructureStrength = 0.1f;
 
-	/** nvngx_dlssnr.dll 与 dlssnr_host.dll 所在目录。留空则依次搜索本插件与 HighResolutionRenderPass 插件的 Binaries/Win64 目录。 */
+	/** Enabled layers process the previous layer's result in list order. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DLSS 5 Neural Render", meta = (EditCondition = "bEnableDLSS5", TitleProperty = "Style"))
+	TArray<FDLSS5EffectLayer> AdditionalDLSS5Layers;
+
+	/** Directory containing nvngx_dlssnr.dll. Relative paths start from the project. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "DLSS 5 Neural Render", meta = (EditCondition = "bEnableDLSS5"))
 	FString DLSS5RuntimeDirectory;
 
 private:
-	/** Setup 前的原始 OutputBuilder。保持其存活（管道不再恢复使用它，但防止其他弱引用悬空）。 */
-	TSharedPtr<FMoviePipelineOutputMerger, ESPMode::ThreadSafe> OriginalOutputBuilder;
-
-	/** 已安装的 DLSS 包装器，用于多 Shot Setup 的幂等判断 */
-	TWeakPtr<FDLSS5OutputMerger, ESPMode::ThreadSafe> InstalledWrapper;
-
-	/** 当前 DLSS 配置快照（Setup 时缓存，供 OutputMerger 使用） */
+	/** 当前 DLSS 配置快照（Setup 时缓存，供累积任务线程读取，避免访问 UObject） */
 	FDLSS5Settings CachedDLSS5Settings;
+	bool bUseStableEnhancement = true;
+
+	struct FEnhancementHistoryPixel
+	{
+		FVector3f Beauty;
+		FVector3f Enhancement;
+		float DeviceDepth;
+	};
+	struct FLayerState
+	{
+		FDLSS5Settings Settings;
+		TArray64<FEnhancementHistoryPixel> EnhancementHistory;
+		uint64 LastSuccessfulFrame = 0;
+	};
+
+	void CompositeLayer(TArray64<FLinearColor>& Pixels, const FIntPoint& Size, TArrayView<float> Motion,
+		TArrayView<float> Depth, const uint8* InputRGBA8, const uint8* OutputRGBA8,
+		TArray64<FEnhancementHistoryPixel>& EnhancementHistory, bool bResetHistory, bool bMultipleTemporalSamples);
+
+	TArray<FLayerState> Layers;
+	uint64 EvaluationFrameNumber = 0;
+
+	/** DLSS 处理器（懒加载，首个样本到达时初始化） */
+	TUniquePtr<FDLSS5NeuralRenderProcessor> DLSSProcessor;
+
+	/** DLSS 是否已尝试初始化（用于避免重复失败重试） */
+	bool bDLSSInitAttempted = false;
+
+	int32 LastFrameNumber = INDEX_NONE;
+	int32 LastShotIndex = INDEX_NONE;
+	FString LastCamera;
+	TSharedPtr<FDLSS5FrameMerger, ESPMode::ThreadSafe> FrameMerger;
+	TSharedPtr<FDLSS5SceneGuides, ESPMode::ThreadSafe> PendingGuides;
 };

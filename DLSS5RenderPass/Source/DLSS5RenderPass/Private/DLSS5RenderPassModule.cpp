@@ -1,12 +1,18 @@
 //  Copyright MonsterGuoGuo. All Rights Reserved.2026
 
 #include "DLSS5RenderPassModule.h"
+#include "Interfaces/IPluginManager.h"
+#include "Misc/Paths.h"
+#include "Modules/ModuleManager.h"
+#include "ShaderCore.h"
 
 #define LOCTEXT_NAMESPACE "FDLSS5RenderPassModule"
 
 void FDLSS5RenderPassModule::StartupModule()
 {
-	// This code will execute after your module is loaded into memory; the exact timing is specified in the .uplugin file per-module
+	const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("DLSS5RenderPass"));
+	check(Plugin);
+	AddShaderSourceDirectoryMapping(TEXT("/DLSS5RenderPass"), FPaths::Combine(Plugin->GetBaseDir(), TEXT("Shaders")));
 }
 
 void FDLSS5RenderPassModule::ShutdownModule()

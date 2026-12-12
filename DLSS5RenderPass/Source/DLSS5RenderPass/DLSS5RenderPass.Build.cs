@@ -6,7 +6,9 @@ public class DLSS5RenderPass : ModuleRules
 {
 	public DLSS5RenderPass(ReadOnlyTargetRules Target) : base(Target)
 	{
+		PrivateIncludePaths.Add(System.IO.Path.Combine(EngineDirectory, "Source/Runtime/Renderer/Internal"));
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
+		PrivateDependencyModuleNames.Add("DLSS5ForUE5_nvngx");
 
 		PublicIncludePaths.AddRange(
 			new string[] {
@@ -48,7 +50,8 @@ public class DLSS5RenderPass : ModuleRules
 				"ImageCore",
 				"MovieScene",
 				"ImageWrapper",
-				"ColorManagement",
+				"Renderer",
+				"Projects",
 				// ... add private dependencies that you statically link with here ...
 			}
 			);
